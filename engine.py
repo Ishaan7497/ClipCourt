@@ -129,7 +129,7 @@ class EngineConfig:
     # Shot detection
     arm_x_pad_ratio: float = 0.5
     attempt_zone_pad_ratio: float = 0.6
-    make_confirm_seconds: float = 0.8
+    make_confirm_seconds: float = 1.3   # real nets/backboards hide the ball ~1 s after a make
     shot_cooldown_seconds: float = 2.0
     direction_gap_frames: int = 3    # distrust stale y across long occlusions
 
@@ -474,7 +474,10 @@ class HoopShotDetector:
         self.arm_left, self.arm_right = x - pad_x, x + w + pad_x
         zpad = w * cfg.attempt_zone_pad_ratio
         self.zone_left, self.zone_right = x - zpad, x + w + zpad
-        self.zone_top = y - h * 3.0
+        # Size the attempt zone off the rim WIDTH: the box height is just how
+        # tightly the user happened to draw it, and a flat 12 px box left a
+        # zone about one ball tall that short-range shots skip straight past.
+        self.zone_top = y - max(h * 3.0, w * 1.5)
 
         self.state = "idle"
         self.armed_frame = None
@@ -523,8 +526,14 @@ class HoopShotDetector:
                 below = y > self.rim_bottom
                 lateral = x < self.arm_left or x > self.arm_right
                 if below and kind == "measured":
-                    result = "made" if self.passed_through_band else "miss"
-                    conf = "high" if self.passed_through_band else "medium"
+                    if self.passed_through_band:
+                        result, conf = "made", "high"
+                    elif self._under_rim(x, y, dy):
+                        # YOLO lost the ball against the backboard/net, but it
+                        # reappears falling straight down under the cylinder.
+                        result, conf = "made", "medium"
+                    else:
+                        result, conf = "miss", "medium"
                     event = self._resolve(frame_idx, result, conf, x, y)
                 elif lateral and y < self.rim_top:
                     # Ball bounced up and away from the rim: miss.
@@ -546,6 +555,11 @@ class HoopShotDetector:
                                       self.last_x, self.last_y)
 
         return event
+
+    def _under_rim(self, x: float, y: float, dy) -> bool:
+        w = self.rim_right - self.rim_left
+        return (self.rim_left - 0.5 * w <= x <= self.rim_right + 0.5 * w and
+                y <= self.rim_bottom + 4.0 * w and (dy is None or dy > 0))
 
     def _resolve(self, frame_idx: int, result: str, confidence: str,
                  ball_x: Optional[float] = None,
